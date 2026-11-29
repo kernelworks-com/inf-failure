@@ -6,7 +6,7 @@ The workflow runs on pull requests, pushes to `main`, and manual dispatch.
 |---|---|---|
 | Ubuntu 24.04 | GCC 13 | Release, warnings as errors |
 | Ubuntu 24.04 | Clang 18 | Debug, address and undefined-behavior sanitizers |
-| macOS 14 | Apple Clang | Release, warnings as errors |
+| macOS 15 | Apple Clang | Release, warnings as errors |
 
 All jobs build the portable CPU implementation and run CTest. No GPU or serving
 engine is tested. Actions are pinned to immutable revisions; repository access is
