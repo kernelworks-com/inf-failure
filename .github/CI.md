@@ -33,3 +33,16 @@ ctest --test-dir build --output-on-failure --no-tests=error
 
 For the sanitizer job, use `clang++-18`, `Debug`, and append
 `-fsanitize=address,undefined -fno-omit-frame-pointer` to the compiler flags.
+
+## Releases
+
+Pushing a `vX.Y.Z` tag (or dispatching the release workflow with a tag name) runs
+`release.yml`. It first checks that the tag matches the CMake project version,
+reruns the three test configurations above, and then builds Release command-line
+bundles for Linux x86-64, Linux arm64, and macOS arm64 with `cmake --install`.
+Each bundle contains `bin/inf-failure`, the fixtures, and the documentation; the
+packaged binary replays the stale fixture before it is archived. A source archive
+is produced with `git archive`, extracted, built, and tested. The final job writes
+`SHA256SUMS` and creates a **draft** GitHub release, which a maintainer reviews
+and publishes by hand. Bundles are not signed or notarized, and only the
+command-line tool is installed; the library and header are not packaged.
