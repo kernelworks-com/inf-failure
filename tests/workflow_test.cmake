@@ -1,4 +1,5 @@
 # Fresh-process workflow: fixture -> reduce -> bundle -> verify, plus refusals and tampering.
+cmake_minimum_required(VERSION 3.20)
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 function(run expected)
