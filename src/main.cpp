@@ -1,42 +1,154 @@
+#include "inf_failure/bundle.hpp"
+#include "inf_failure/reduce.hpp"
 #include "inf_failure/replay.hpp"
 
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+namespace {
+using namespace inf_failure;
+int code(Verdict v) {
+  switch (v) {
+    case Verdict::same_failure: return 0;
+    case Verdict::no_match: return 1;
+    case Verdict::different_failure: return 2;
+    case Verdict::invalid: return 3;
+    case Verdict::inconclusive: return 4;
+  }
+  return 3;
+}
+int print(const Result& result, const std::string& detail) {
+  std::cout << name(result.verdict) << " signature=" << result.signature << " witness=";
+  for (auto id : result.witness) std::cout << id << ',';
+  std::cout << " detail=" << detail << '\n';
+  return code(result.verdict);
+}
+Trace load(const std::string& path) {
+  std::ifstream in(path);
+  if (!in) throw std::invalid_argument("cannot open trace");
+  return read_trace(in);
+}
+void refuse_existing(const std::filesystem::path& p, const char* what) {
+  if (std::filesystem::exists(std::filesystem::symlink_status(p))) throw std::invalid_argument(std::string(what) + " already exists");
+}
+// Splits ARGS after the command into positionals and one optional FLAG VALUE pair.
+bool split(const std::vector<std::string>& args, const std::string& flag, std::vector<std::string>& positional,
+           std::optional<std::string>& option) {
+  for (std::size_t i = 1; i < args.size(); ++i) {
+    if (args[i] == flag) {
+      if (option || i + 1 >= args.size()) return false;
+      option = args[++i];
+    } else if (args[i].rfind("--", 0) == 0) {
+      return false;
+    } else {
+      positional.push_back(args[i]);
+    }
+  }
+  return true;
+}
+
+int reduce_command(const std::vector<std::string>& positional, const std::optional<std::string>& ledger) {
+  const std::filesystem::path output = positional[1];
+  const std::string target = positional.size() == 3 ? positional[2] : "stale-generation";
+  refuse_existing(output, "output");
+  if (ledger) {
+    refuse_existing(*ledger, "ledger");
+    if (std::filesystem::absolute(*ledger).lexically_normal() == std::filesystem::absolute(output).lexically_normal())
+      throw std::invalid_argument("ledger and output must differ");
+  }
+  const auto input = load(positional[0]);
+  const auto r = reduce(input, target);
+  if (ledger) {
+    std::ofstream out(*ledger);
+    if (!out) throw std::runtime_error("cannot open ledger");
+    write_ledger(out, r);
+    out.close();
+    if (!out) throw std::runtime_error("cannot finish ledger");
+  }
+  const auto& baseline = r.trials.front();
+  if (!baseline.accepted) {
+    auto shown = baseline.result;
+    if (shown.verdict == Verdict::same_failure) shown.verdict = Verdict::invalid;  // runner signature mismatch
+    return print(shown, "baseline: " + baseline.result.detail + "; no output written");
+  }
+  if (r.validation_successes != r.validation_trials) {
+    for (const auto& t : r.trials)
+      if (t.phase == Phase::validation && !t.accepted) {
+        auto shown = t.result;
+        if (shown.verdict == Verdict::same_failure) shown.verdict = Verdict::invalid;
+        return print(shown, "final validation " + std::to_string(r.validation_successes) + "/" +
+                                std::to_string(r.validation_trials) + "; no output written");
+      }
+  }
+  std::ofstream out(output);
+  if (!out) throw std::runtime_error("cannot open output");
+  write_trace(out, r.trace);
+  out.close();
+  if (!out) throw std::runtime_error("cannot finish output");
+  std::cout << "SAME_FAILURE signature=" << target << " events=" << r.input_events << "->" << r.trace.events.size()
+            << " trials=" << r.trials.size() << " validation=" << r.validation_successes << '/' << r.validation_trials
+            << '\n';
+  return 0;
+}
+} // namespace
 
 int main(int argc, char** argv) {
-  using namespace inf_failure;
   try {
-    if (argc == 4 && std::string(argv[1]) == "fixture") {
+    const std::vector<std::string> args(argv + 1, argv + argc);
+    const std::string command = args.empty() ? "" : args[0];
+    if (argc == 4 && command == "fixture") {
       const std::string which = argv[2];
-      if (which != "stale" && which != "benign") throw std::invalid_argument("fixture must be stale or benign");
+      if (which != "stale" && which != "benign" && which != "long")
+        throw std::invalid_argument("fixture must be stale, benign, or long");
       if (std::filesystem::exists(argv[3])) throw std::invalid_argument("output already exists");
       std::ofstream out(argv[3]);
       if (!out) throw std::runtime_error("cannot open output");
-      write_trace(out, fixture(which == "benign"));
+      write_trace(out, which == "long" ? long_fixture() : fixture(which == "benign"));
       out.close();
       if (!out) throw std::runtime_error("cannot finish output");
       return 0;
     }
-    if ((argc == 3 || argc == 4) && std::string(argv[1]) == "replay") {
-      std::ifstream in(argv[2]);
-      if (!in) throw std::invalid_argument("cannot open trace");
-      auto result = replay(read_trace(in), argc == 4 ? argv[3] : "stale-generation");
-      std::cout << name(result.verdict) << " signature=" << result.signature << " witness=";
-      for (auto id : result.witness) std::cout << id << ',';
-      std::cout << " detail=" << result.detail << '\n';
-      switch (result.verdict) {
-        case Verdict::same_failure: return 0;
-        case Verdict::no_match: return 1;
-        case Verdict::different_failure: return 2;
-        case Verdict::invalid: return 3;
-        case Verdict::inconclusive: return 4;
-      }
+    if ((argc == 3 || argc == 4) && command == "replay") {
+      auto result = replay(load(argv[2]), argc == 4 ? argv[3] : "stale-generation");
+      return print(result, result.detail);
     }
-    std::cerr << "Usage: inf-failure fixture stale|benign FILE\n"
-                 "       inf-failure replay FILE [SIGNATURE]\n";
+    if (argc == 2 && command == "--version") {
+      std::cout << "inf-failure " << version() << '\n';
+      return 0;
+    }
+    if (argc == 3 && command == "verify") {
+      const auto result = verify_bundle(argv[2]);
+      return print(result, result.detail);
+    }
+    std::vector<std::string> positional;
+    std::optional<std::string> option;
+    if (command == "reduce" && split(args, "--ledger", positional, option) &&
+        (positional.size() == 2 || positional.size() == 3))
+      return reduce_command(positional, option);
+    if (command == "bundle" && split(args, "--origin", positional, option) &&
+        (positional.size() == 2 || positional.size() == 3)) {
+      BundleOptions options;
+      if (positional.size() == 3) options.target = positional[2];
+      if (option) {
+        if (*option != "synthetic" && *option != "redacted" && *option != "unredacted")
+          throw std::invalid_argument("origin must be synthetic, redacted, or unredacted");
+        options.origin = *option;
+      }
+      refuse_existing(positional[1], "bundle directory");
+      const auto result = export_bundle(load(positional[0]), positional[1], options);
+      return print(result, result.verdict == Verdict::same_failure ? result.detail : result.detail + "; no bundle written");
+    }
+    std::cerr << "Usage: inf-failure fixture stale|benign|long FILE\n"
+                 "       inf-failure replay FILE [SIGNATURE]\n"
+                 "       inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE]\n"
+                 "       inf-failure bundle TRACE DIR [SIGNATURE] [--origin synthetic|redacted|unredacted]\n"
+                 "       inf-failure verify DIR\n"
+                 "       inf-failure --version\n";
     return 3;
   } catch (const std::exception& e) {
     std::cerr << "INVALID: " << e.what() << '\n';
