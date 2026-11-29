@@ -8,8 +8,10 @@ input, and incomplete evidence—so an unrelated crash does not count as a succe
 reproduction.
 
 **Available today:** an experimental CPU reference replayer with synthetic cache
-lifetime fixtures. Automatic reduction and real serving-engine adapters are future
-work. This version does not replay arbitrary production logs.
+lifetime fixtures, a baseline reducer (ordinary ddmin over events) with a trial
+ledger, and checksummed reproducer bundles that a fresh process can verify.
+Real serving-engine adapters are future work. This version does not replay
+arbitrary production logs.
 
 ## Try a failing case
 
@@ -48,6 +50,29 @@ NO_MATCH signature= witness= detail=reference replay completed
 This command exits with code **1** because the target failure was absent. That is
 the expected result for this fixture, not a tool crash.
 
+## Reduce a longer case and export it
+
+`fixtures/long.iff` hides the same stale read among 158 legal events and a later,
+different assertion. Reduce it, bundle the result, and verify the bundle:
+
+```sh
+./build/inf-failure reduce fixtures/long.iff build/reduced.iff --ledger build/ledger.ifl
+./build/inf-failure bundle build/reduced.iff build/case --origin synthetic
+./build/inf-failure verify build/case
+```
+
+```text
+SAME_FAILURE signature=stale-generation events=158->5 trials=1663 validation=3/3
+SAME_FAILURE signature=stale-generation witness=8,24,25,48,54, detail=bundle exported; validation=3/3
+SAME_FAILURE signature=stale-generation witness=8,24,25,48,54, detail=observed reference invariant violation
+```
+
+Only candidates that still give `SAME_FAILURE` for the target are accepted; every
+trial, including rejected ones, is in the ledger. The result is 1-minimal relative
+to single-event deletion, not necessarily the smallest case. `build/case` holds the
+trace, a manifest, instructions, and `SHA256SUMS`; any edit makes `verify` report
+`INVALID`. Ledgers are local files and are not included in bundles.
+
 ## Use the CLI
 
 ```sh
@@ -60,10 +85,18 @@ the expected result for this fixture, not a tool crash.
 # Write a fresh synthetic fixture to a new file.
 ./build/inf-failure fixture stale build/my-case.iff
 ./build/inf-failure replay build/my-case.iff
+
+# Reduce, export, and verify (the default target is stale-generation).
+./build/inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE]
+./build/inf-failure bundle TRACE DIR [SIGNATURE] [--origin synthetic|redacted|unredacted]
+./build/inf-failure verify DIR
+./build/inf-failure --version
 ```
 
-The fixture command accepts `stale` or `benign` and refuses to overwrite an existing
-file. Each replay starts from fresh reference state.
+The fixture command accepts `stale`, `benign`, or `long`. No command overwrites an
+existing file or directory. Each replay starts from fresh reference state. If a
+trace does not first replay `SAME_FAILURE`, `reduce` and `bundle` write nothing and
+exit with that verdict's code.
 
 | Verdict | Meaning | Exit code |
 |---|---|---|
@@ -88,9 +121,10 @@ The [C++ API](include/inf_failure/replay.hpp) supports embedding the same valida
 and replayer. Current cases use the `cpu-reference-v1` environment; a trace from a
 real engine needs an adapter that has not been implemented yet.
 
-The next planned capabilities are automatic case reduction, a trial ledger, and
-reproducer bundles, followed by a validated engine integration. There is no GPU
-support or performance claim in the current prototype.
+The next planned capabilities are dependency-aware reduction and one validated
+engine integration. There is no GPU support or performance claim in the current
+prototype. See the [reference](docs/REFERENCE.md) for reduction, ledger, and
+bundle formats.
 
 ## Tests and feedback
 
@@ -99,7 +133,8 @@ ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
 Tests cover failure matching, invalid dependencies, generation reuse, missing
-evidence, and exported fixtures replayed in a fresh process. See
+evidence, reduction properties, bundle tampering, and the full reduce, bundle, and
+verify workflow in fresh processes. See
 [CI details](.github/CI.md) for build checks and source delivery.
 
 [Report a problem](https://github.com/kernelworks-com/inf-failure/issues) with a
