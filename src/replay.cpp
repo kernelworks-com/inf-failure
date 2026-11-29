@@ -1,11 +1,18 @@
 #include "inf_failure/replay.hpp"
 
+#include <cstddef>
 #include <limits>
 #include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
+
+#ifndef INF_FAILURE_VERSION
+#error "INF_FAILURE_VERSION must be defined by the build"
+#endif
 
 namespace inf_failure {
 namespace {
@@ -42,6 +49,8 @@ void end(std::istream& in) {
   if (in >> extra) throw std::invalid_argument("unexpected trailing field");
 }
 } // namespace
+
+const char* version() { return INF_FAILURE_VERSION; }
 
 const char* name(Verdict v) {
   switch (v) {
@@ -182,6 +191,65 @@ Trace fixture(bool benign) {
     t.events.push_back({3, Kind::retire, 1, 1, 0, "prefix-A", {2}});
     t.events.push_back({4, Kind::reuse, 1, 2, 0, "prefix-B", {3}});
     t.events.push_back({5, Kind::consume, 1, 1, 1, "prefix-A", {2, 4}});
+  }
+  return t;
+}
+
+Trace long_fixture() {
+  struct Step { Kind kind; std::uint64_t allocation, generation, operation; std::string state; std::vector<std::size_t> deps; };
+  using Unit = std::vector<Step>;  // emitted contiguously; deps index earlier steps of the same chain
+  std::vector<std::vector<Unit>> chains;
+  // Witness on allocation 5: a read outlives retirement and reuse. The later assertion has no
+  // dependencies, so deleting the witness but keeping it surfaces a different failure.
+  chains.push_back({{{Kind::allocate, 5, 1, 0, "prefix-A", {}}}, {{Kind::schedule, 5, 1, 1, "prefix-A", {0}}},
+                    {{Kind::retire, 5, 1, 0, "prefix-A", {1}}}, {{Kind::reuse, 5, 2, 0, "prefix-B", {2}}},
+                    {{Kind::consume, 5, 1, 1, "prefix-A", {1, 3}}}, {{Kind::assertion, 0, 0, 0, "scheduler-assert", {}}}});
+  // Unrelated allocations, each retired and reused through eight legal generations.
+  for (std::uint64_t a = 10; a < 18; ++a) {
+    std::vector<Unit> c;
+    for (std::uint64_t g = 1; g <= 8; ++g) {
+      const auto state = "kv-" + std::to_string(a) + "-" + std::to_string(g);
+      if (g == 1) c.push_back({{Kind::allocate, a, g, 0, state, {}}});
+      else c.push_back({{Kind::reuse, a, g, 0, state, {2 * g - 3}}});
+      c.push_back({{Kind::retire, a, g, 0, state, {2 * g - 2}}});
+    }
+    chains.push_back(std::move(c));
+  }
+  // Benign shared readers, finished before retirement. They start only after the stale consume:
+  // plain ddmin cannot delete a schedule/consume pair one event at a time, so interleaving them
+  // through the witness would leave unrelated events in a 1-minimal result.
+  const std::size_t readers = chains.size();
+  std::uint64_t op = 1;
+  for (std::uint64_t a = 20; a < 24; ++a, op += 2) {
+    const auto state = "shared-" + std::to_string(a);
+    chains.push_back({{{Kind::allocate, a, 1, 0, state, {}}, {Kind::schedule, a, 1, op + 1, state, {0}},
+                       {Kind::schedule, a, 1, op + 2, state, {0}}, {Kind::consume, a, 1, op + 1, state, {1}},
+                       {Kind::consume, a, 1, op + 2, state, {2}}, {Kind::retire, a, 1, 0, state, {3, 4}}}});
+  }
+  // Interleave units with a fixed xorshift64 sequence, weighted by remaining units.
+  std::uint64_t x = 0x8ff34785799e5cbeULL;
+  std::vector<std::size_t> next(chains.size());
+  std::vector<std::vector<std::uint64_t>> ids(chains.size());
+  Trace t;
+  for (;;) {
+    const bool open = next[0] >= 5;
+    std::size_t remaining = 0;
+    for (std::size_t c = 0; c < chains.size(); ++c) if (open || c < readers) remaining += chains[c].size() - next[c];
+    if (!remaining) break;
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    auto pick = static_cast<std::size_t>(x % remaining);
+    std::size_t c = 0;
+    for (;; ++c) {
+      if (!open && c >= readers) continue;
+      if (pick < chains[c].size() - next[c]) break;
+      pick -= chains[c].size() - next[c];
+    }
+    for (const auto& s : chains[c][next[c]++]) {
+      Event e{t.events.size() + 1, s.kind, s.allocation, s.generation, s.operation, s.state, {}};
+      for (auto d : s.deps) e.dependencies.push_back(ids[c][d]);
+      ids[c].push_back(e.id);
+      t.events.push_back(std::move(e));
+    }
   }
   return t;
 }

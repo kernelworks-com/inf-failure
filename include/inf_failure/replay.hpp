@@ -34,5 +34,9 @@ Result replay(const Trace&, const std::string& target = "stale-generation");
 Trace read_trace(std::istream&);
 void write_trace(std::ostream&, const Trace&);
 Trace fixture(bool benign);
+// 158 deterministic events: the stale-generation witness among legal unrelated lifecycles
+// and shared readers, followed later by a scheduler-assert assertion.
+Trace long_fixture();
 const char* name(Verdict);
+const char* version();
 } // namespace inf_failure
