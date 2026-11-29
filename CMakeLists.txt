@@ -23,3 +23,8 @@ if(BUILD_TESTING)
     -DCLI=$<TARGET_FILE:inf-failure> -DCASE_PATH=${CMAKE_CURRENT_BINARY_DIR}/roundtrip.iff
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.cmake)
 endif()
+include(GNUInstallDirs)
+install(TARGETS inf-failure RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY fixtures/ DESTINATION ${CMAKE_INSTALL_DATADIR}/inf-failure/fixtures)
+install(FILES README.md LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/inf-failure)
+install(DIRECTORY docs DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/inf-failure)
