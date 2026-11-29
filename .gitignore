@@ -5,7 +5,6 @@
 [Pp][Ll][Aa][Nn].[Mm][Dd]
 .private/
 .codex/
-.claude/
 work/
 .env
 .env.*
