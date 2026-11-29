@@ -115,6 +115,10 @@ jobs:
         run: |
           cmake --install build --prefix "stage/$NAME"
           "stage/$NAME/bin/inf-failure" replay "stage/$NAME/share/inf-failure/fixtures/stale.iff"
+          test "$("stage/$NAME/bin/inf-failure" --version)" = "inf-failure ${{ needs.version.outputs.version }}"
+          "stage/$NAME/bin/inf-failure" reduce "stage/$NAME/share/inf-failure/fixtures/long.iff" smoke-reduced.iff
+          "stage/$NAME/bin/inf-failure" bundle smoke-reduced.iff smoke-case --origin synthetic
+          "stage/$NAME/bin/inf-failure" verify smoke-case
           mkdir -p dist
           tar -C stage -czf "dist/$NAME.tar.gz" "$NAME"
           tar -tzf "dist/$NAME.tar.gz"

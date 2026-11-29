@@ -139,6 +139,9 @@ Tests cover failure matching, invalid dependencies, generation reuse, missing
 evidence, reduction properties, bundle tampering, and the full reduce, bundle, and
 verify workflow in fresh processes. See
 [CI details](.github/CI.md) for build checks and source delivery.
+Prebuilt command-line bundles are on the
+[releases page](https://github.com/kernelworks-com/inf-failure/releases); changes
+are listed in the [changelog](CHANGELOG.md).
 
 [Report a problem](https://github.com/kernelworks-com/inf-failure/issues) with a
 synthetic case, the command you ran, and the expected verdict. Keep customer
