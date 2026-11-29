@@ -1,3 +1,4 @@
+#include "inf_failure/bundle.hpp"
 #include "inf_failure/reduce.hpp"
 #include "inf_failure/replay.hpp"
 
@@ -120,14 +121,33 @@ int main(int argc, char** argv) {
       std::cout << "inf-failure " << version() << '\n';
       return 0;
     }
+    if (argc == 3 && command == "verify") {
+      const auto result = verify_bundle(argv[2]);
+      return print(result, result.detail);
+    }
     std::vector<std::string> positional;
     std::optional<std::string> option;
     if (command == "reduce" && split(args, "--ledger", positional, option) &&
         (positional.size() == 2 || positional.size() == 3))
       return reduce_command(positional, option);
+    if (command == "bundle" && split(args, "--origin", positional, option) &&
+        (positional.size() == 2 || positional.size() == 3)) {
+      BundleOptions options;
+      if (positional.size() == 3) options.target = positional[2];
+      if (option) {
+        if (*option != "synthetic" && *option != "redacted" && *option != "unredacted")
+          throw std::invalid_argument("origin must be synthetic, redacted, or unredacted");
+        options.origin = *option;
+      }
+      refuse_existing(positional[1], "bundle directory");
+      const auto result = export_bundle(load(positional[0]), positional[1], options);
+      return print(result, result.verdict == Verdict::same_failure ? result.detail : result.detail + "; no bundle written");
+    }
     std::cerr << "Usage: inf-failure fixture stale|benign|long FILE\n"
                  "       inf-failure replay FILE [SIGNATURE]\n"
                  "       inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE]\n"
+                 "       inf-failure bundle TRACE DIR [SIGNATURE] [--origin synthetic|redacted|unredacted]\n"
+                 "       inf-failure verify DIR\n"
                  "       inf-failure --version\n";
     return 3;
   } catch (const std::exception& e) {
