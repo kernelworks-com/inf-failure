@@ -56,6 +56,9 @@ smallest reproducer. Events that can only be removed together, such as a read
 schedule and its consume, can survive when the search never tests them as one
 part. The shared readers in `fixtures/long.iff` start after the stale consume for
 this reason, and the test suite counts generated traces that keep unrelated events.
+The fixture's interleaving was also picked so that plain ddmin ends at the five
+witness events. It shows that the workflow runs end to end; it is not a measure of
+how far ddmin reduces traces in general.
 
 On success the command prints one line, for example
 `SAME_FAILURE signature=stale-generation events=158->5 trials=1663 validation=3/3`,

@@ -69,7 +69,10 @@ SAME_FAILURE signature=stale-generation witness=8,24,25,48,54, detail=observed r
 
 Only candidates that still give `SAME_FAILURE` for the target are accepted; every
 trial, including rejected ones, is in the ledger. The result is 1-minimal relative
-to single-event deletion, not necessarily the smallest case. `build/case` holds the
+to single-event deletion, not necessarily the smallest case. This fixture is laid out
+so that plain ddmin reaches the five witness events; when unrelated read pairs are
+mixed through the failure it stops earlier and keeps them (see the
+[reference](docs/REFERENCE.md#reduction)). `build/case` holds the
 trace, a manifest, instructions, and `SHA256SUMS`; any edit makes `verify` report
 `INVALID`. Ledgers are local files and are not included in bundles.
 
