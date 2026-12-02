@@ -253,4 +253,49 @@ Trace long_fixture() {
   }
   return t;
 }
+
+Trace interleaved_fixture() {
+  struct Step { Kind kind; std::uint64_t allocation, generation, operation; std::string state; std::vector<std::size_t> deps; };
+  std::vector<std::vector<Step>> chains;  // deps index earlier steps of the same chain
+  // The same witness and later assertion as long_fixture(), on allocation 5.
+  chains.push_back({{Kind::allocate, 5, 1, 0, "prefix-A", {}}, {Kind::schedule, 5, 1, 1, "prefix-A", {0}},
+                    {Kind::retire, 5, 1, 0, "prefix-A", {1}}, {Kind::reuse, 5, 2, 0, "prefix-B", {2}},
+                    {Kind::consume, 5, 1, 1, "prefix-A", {1, 3}}, {Kind::assertion, 0, 0, 0, "scheduler-assert", {}}});
+  // Unrelated allocations, each retired and reused through seven legal generations.
+  for (std::uint64_t a = 10; a < 18; ++a) {
+    std::vector<Step> c;
+    for (std::uint64_t g = 1; g <= 7; ++g) {
+      const auto state = "kv-" + std::to_string(a) + "-" + std::to_string(g);
+      if (g == 1) c.push_back({Kind::allocate, a, g, 0, state, {}});
+      else c.push_back({Kind::reuse, a, g, 0, state, {2 * g - 3}});
+      c.push_back({Kind::retire, a, g, 0, state, {2 * g - 2}});
+    }
+    chains.push_back(std::move(c));
+  }
+  // Benign shared readers: two reads of one state, finished before retirement.
+  std::uint64_t op = 1;
+  for (std::uint64_t a = 20; a < 25; ++a, op += 2) {
+    const auto state = "shared-" + std::to_string(a);
+    chains.push_back({{Kind::allocate, a, 1, 0, state, {}}, {Kind::schedule, a, 1, op + 1, state, {0}},
+                      {Kind::schedule, a, 1, op + 2, state, {0}}, {Kind::consume, a, 1, op + 1, state, {1}},
+                      {Kind::consume, a, 1, op + 2, state, {2}}, {Kind::retire, a, 1, 0, state, {3, 4}}});
+  }
+  // Fixed round-robin: each round emits the next step of every unfinished chain, in chain order,
+  // so the readers and reuse chains run through the witness window. No seed and no tuning.
+  std::vector<std::vector<std::uint64_t>> ids(chains.size());
+  Trace t;
+  for (std::size_t round = 0, emitted = 1; emitted; ++round) {
+    emitted = 0;
+    for (std::size_t c = 0; c < chains.size(); ++c) {
+      if (round >= chains[c].size()) continue;
+      const auto& s = chains[c][round];
+      Event e{t.events.size() + 1, s.kind, s.allocation, s.generation, s.operation, s.state, {}};
+      for (auto d : s.deps) e.dependencies.push_back(ids[c][d]);
+      ids[c].push_back(e.id);
+      t.events.push_back(std::move(e));
+      ++emitted;
+    }
+  }
+  return t;
+}
 } // namespace inf_failure

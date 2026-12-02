@@ -7,6 +7,23 @@ change between releases.
 
 ## [Unreleased]
 
+### Added
+
+- `inf-failure reduce ... --strategy ddmin|dependency`. The default, `ddmin`, is
+  unchanged, including its summary line. `dependency` is dependency-aware deletion:
+  events tied by dependencies, schedule/consume pairing, or allocation lifecycle are
+  removed together, so every candidate it runs is closed under those rules, and a
+  final single-event pass keeps the result 1-minimal relative to single-event
+  deletion. Candidates rejected before running are not trials; the summary line
+  reports them as `prerejected=N` and the ledger format is unchanged.
+- `inf-failure fixture interleaved FILE` and `fixtures/interleaved.iff`: 148 events
+  with shared readers and reuse chains interleaved round-robin through the stale
+  read, and the same later assertion as `long`. On the synthetic CPU reference
+  traces, measured on macOS arm64, ddmin reduced it to 30 events in 1500 trials and
+  `--strategy dependency` to 5 events in 25 trials (23 candidates pre-rejected).
+- C++ API: `Strategy` and an optional strategy argument to `reduce`, and
+  `dependency_closed` to check a candidate against the removal rules.
+
 ## [0.1.0]
 
 First release. Everything here runs on the built-in CPU reference harness with

@@ -8,8 +8,9 @@ input, and incomplete evidence—so an unrelated crash does not count as a succe
 reproduction.
 
 **Available today:** an experimental CPU reference replayer with synthetic cache
-lifetime fixtures, a baseline reducer (ordinary ddmin over events) with a trial
-ledger, and checksummed reproducer bundles that a fresh process can verify.
+lifetime fixtures, a reducer (ordinary ddmin over events, or dependency-aware
+deletion with `--strategy dependency`) with a trial ledger, and checksummed
+reproducer bundles that a fresh process can verify.
 Real serving-engine adapters are future work. This version does not replay
 arbitrary production logs.
 
@@ -68,10 +69,13 @@ SAME_FAILURE signature=stale-generation witness=8,24,25,48,54, detail=observed r
 ```
 
 Only candidates that still give `SAME_FAILURE` for the target are accepted; every
-trial, including rejected ones, is in the ledger. The result is 1-minimal relative
+executed trial, including rejected ones, is in the ledger. The result is 1-minimal relative
 to single-event deletion, not necessarily the smallest case. This fixture is laid out
 so that plain ddmin reaches the five witness events; when unrelated read pairs are
-mixed through the failure it stops earlier and keeps them (see the
+mixed through the failure it stops earlier and keeps them. `--strategy dependency`
+removes events that the trace ties together (dependencies, read pairs, allocation
+lifecycles) as one group; on `fixtures/interleaved.iff` it kept 5 of 148 events
+where ddmin kept 30 (synthetic traces, measured on one machine; see the
 [reference](docs/REFERENCE.md#reduction)). `build/case` holds the
 trace, a manifest, instructions, and `SHA256SUMS`; any edit makes `verify` report
 `INVALID`. Ledgers are local files and are not included in bundles.
@@ -90,13 +94,13 @@ trace, a manifest, instructions, and `SHA256SUMS`; any edit makes `verify` repor
 ./build/inf-failure replay build/my-case.iff
 
 # Reduce, export, and verify (the default target is stale-generation).
-./build/inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE]
+./build/inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE] [--strategy ddmin|dependency]
 ./build/inf-failure bundle TRACE DIR [SIGNATURE] [--origin synthetic|redacted|unredacted]
 ./build/inf-failure verify DIR
 ./build/inf-failure --version
 ```
 
-The fixture command accepts `stale`, `benign`, or `long`. No command overwrites an
+The fixture command accepts `stale`, `benign`, `long`, or `interleaved`. No command overwrites an
 existing file or directory. Each replay starts from fresh reference state. If a
 trace does not first replay `SAME_FAILURE`, `reduce` and `bundle` write nothing and
 exit with that verdict's code.
@@ -124,8 +128,8 @@ The [C++ API](include/inf_failure/replay.hpp) supports embedding the same valida
 and replayer. Current cases use the `cpu-reference-v1` environment; a trace from a
 real engine needs an adapter that has not been implemented yet.
 
-The next planned capabilities are dependency-aware reduction and one validated
-engine integration. There is no GPU support or performance claim in the current
+The next planned capabilities are state-aware reduction and one validated engine
+integration. There is no GPU support or performance claim in the current
 prototype. See the [reference](docs/REFERENCE.md) for reduction, ledger, and
 bundle formats.
 

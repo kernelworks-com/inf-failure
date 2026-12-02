@@ -2,9 +2,12 @@
 #include "inf_failure/reduce.hpp"
 #include "inf_failure/replay.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -36,13 +39,16 @@ Trace load(const std::string& path) {
 void refuse_existing(const std::filesystem::path& p, const char* what) {
   if (std::filesystem::exists(std::filesystem::symlink_status(p))) throw std::invalid_argument(std::string(what) + " already exists");
 }
-// Splits ARGS after the command into positionals and one optional FLAG VALUE pair.
-bool split(const std::vector<std::string>& args, const std::string& flag, std::vector<std::string>& positional,
-           std::optional<std::string>& option) {
+// Splits ARGS after the command into positionals and FLAG VALUE pairs. Each flag must be one of
+// FLAGS, appear at most once, and have a value.
+using Options = std::map<std::string, std::string>;
+bool split(const std::vector<std::string>& args, const std::vector<std::string>& flags,
+           std::vector<std::string>& positional, Options& options) {
   for (std::size_t i = 1; i < args.size(); ++i) {
-    if (args[i] == flag) {
-      if (option || i + 1 >= args.size()) return false;
-      option = args[++i];
+    if (std::find(flags.begin(), flags.end(), args[i]) != flags.end()) {
+      if (options.contains(args[i]) || i + 1 >= args.size()) return false;
+      options.emplace(args[i], args[i + 1]);
+      ++i;
     } else if (args[i].rfind("--", 0) == 0) {
       return false;
     } else {
@@ -52,9 +58,16 @@ bool split(const std::vector<std::string>& args, const std::string& flag, std::v
   return true;
 }
 
-int reduce_command(const std::vector<std::string>& positional, const std::optional<std::string>& ledger) {
+int reduce_command(const std::vector<std::string>& positional, const Options& options) {
   const std::filesystem::path output = positional[1];
   const std::string target = positional.size() == 3 ? positional[2] : "stale-generation";
+  std::optional<std::string> ledger;
+  if (auto l = options.find("--ledger"); l != options.end()) ledger = l->second;
+  auto strategy = Strategy::ddmin;
+  if (auto s = options.find("--strategy"); s != options.end()) {
+    if (s->second == "dependency") strategy = Strategy::dependency;
+    else if (s->second != "ddmin") throw std::invalid_argument("strategy must be ddmin or dependency");
+  }
   refuse_existing(output, "output");
   if (ledger) {
     refuse_existing(*ledger, "ledger");
@@ -62,7 +75,7 @@ int reduce_command(const std::vector<std::string>& positional, const std::option
       throw std::invalid_argument("ledger and output must differ");
   }
   const auto input = load(positional[0]);
-  const auto r = reduce(input, target);
+  const auto r = reduce(input, target, reference_runner, 3, strategy);
   if (ledger) {
     std::ofstream out(*ledger);
     if (!out) throw std::runtime_error("cannot open ledger");
@@ -90,9 +103,11 @@ int reduce_command(const std::vector<std::string>& positional, const std::option
   write_trace(out, r.trace);
   out.close();
   if (!out) throw std::runtime_error("cannot finish output");
-  std::cout << "SAME_FAILURE signature=" << target << " events=" << r.input_events << "->" << r.trace.events.size()
-            << " trials=" << r.trials.size() << " validation=" << r.validation_successes << '/' << r.validation_trials
-            << '\n';
+  std::cout << "SAME_FAILURE signature=" << target;
+  if (strategy != Strategy::ddmin) std::cout << " strategy=" << name(strategy);
+  std::cout << " events=" << r.input_events << "->" << r.trace.events.size() << " trials=" << r.trials.size();
+  if (strategy != Strategy::ddmin) std::cout << " prerejected=" << r.prerejected;
+  std::cout << " validation=" << r.validation_successes << '/' << r.validation_trials << '\n';
   return 0;
 }
 } // namespace
@@ -103,12 +118,14 @@ int main(int argc, char** argv) {
     const std::string command = args.empty() ? "" : args[0];
     if (argc == 4 && command == "fixture") {
       const std::string which = argv[2];
-      if (which != "stale" && which != "benign" && which != "long")
-        throw std::invalid_argument("fixture must be stale, benign, or long");
+      if (which != "stale" && which != "benign" && which != "long" && which != "interleaved")
+        throw std::invalid_argument("fixture must be stale, benign, long, or interleaved");
       if (std::filesystem::exists(argv[3])) throw std::invalid_argument("output already exists");
       std::ofstream out(argv[3]);
       if (!out) throw std::runtime_error("cannot open output");
-      write_trace(out, which == "long" ? long_fixture() : fixture(which == "benign"));
+      write_trace(out, which == "long"          ? long_fixture()
+                       : which == "interleaved" ? interleaved_fixture()
+                                                : fixture(which == "benign"));
       out.close();
       if (!out) throw std::runtime_error("cannot finish output");
       return 0;
@@ -126,26 +143,26 @@ int main(int argc, char** argv) {
       return print(result, result.detail);
     }
     std::vector<std::string> positional;
-    std::optional<std::string> option;
-    if (command == "reduce" && split(args, "--ledger", positional, option) &&
+    Options flags;
+    if (command == "reduce" && split(args, {"--ledger", "--strategy"}, positional, flags) &&
         (positional.size() == 2 || positional.size() == 3))
-      return reduce_command(positional, option);
-    if (command == "bundle" && split(args, "--origin", positional, option) &&
+      return reduce_command(positional, flags);
+    if (command == "bundle" && split(args, {"--origin"}, positional, flags) &&
         (positional.size() == 2 || positional.size() == 3)) {
       BundleOptions options;
       if (positional.size() == 3) options.target = positional[2];
-      if (option) {
-        if (*option != "synthetic" && *option != "redacted" && *option != "unredacted")
+      if (auto origin = flags.find("--origin"); origin != flags.end()) {
+        if (origin->second != "synthetic" && origin->second != "redacted" && origin->second != "unredacted")
           throw std::invalid_argument("origin must be synthetic, redacted, or unredacted");
-        options.origin = *option;
+        options.origin = origin->second;
       }
       refuse_existing(positional[1], "bundle directory");
       const auto result = export_bundle(load(positional[0]), positional[1], options);
       return print(result, result.verdict == Verdict::same_failure ? result.detail : result.detail + "; no bundle written");
     }
-    std::cerr << "Usage: inf-failure fixture stale|benign|long FILE\n"
+    std::cerr << "Usage: inf-failure fixture stale|benign|long|interleaved FILE\n"
                  "       inf-failure replay FILE [SIGNATURE]\n"
-                 "       inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE]\n"
+                 "       inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE] [--strategy ddmin|dependency]\n"
                  "       inf-failure bundle TRACE DIR [SIGNATURE] [--origin synthetic|redacted|unredacted]\n"
                  "       inf-failure verify DIR\n"
                  "       inf-failure --version\n";

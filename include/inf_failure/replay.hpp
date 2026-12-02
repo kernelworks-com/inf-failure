@@ -37,6 +37,9 @@ Trace fixture(bool benign);
 // 158 deterministic events: the stale-generation witness among legal unrelated lifecycles
 // and shared readers, followed later by a scheduler-assert assertion.
 Trace long_fixture();
+// 148 deterministic events: the same witness and later assertion, with shared readers and reuse
+// chains interleaved round-robin through the witness window.
+Trace interleaved_fixture();
 const char* name(Verdict);
 const char* version();
 } // namespace inf_failure
