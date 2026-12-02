@@ -138,6 +138,10 @@ Measured on the synthetic CPU reference traces with Apple Clang 17 on macOS arm6
 | `interleaved.iff` | ddmin | 148 -> 30 | 1500 | - |
 | `interleaved.iff` | dependency | 148 -> 5 | 25 | 23 |
 
+The trial counts are not like for like: ddmin runs a repeated candidate again,
+while the dependency strategy skips candidates it has already run and counts them
+as pre-rejected.
+
 Over the 150 generated traces of the test suite, ddmin reduced 56 of 116 fixed-size
 plants to the plant alone and dependency-aware deletion 116 of 116; the dependency
 result was smaller in 84 traces, equal in 66, and larger in none. These are small
