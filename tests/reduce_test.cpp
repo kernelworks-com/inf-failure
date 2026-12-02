@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace inf_failure;
@@ -37,6 +38,8 @@ std::string ledger(const Reduction& r) {
   std::ostringstream s; write_ledger(s, r); return s.str();
 }
 void check_rows(const Reduction& r) {
+  check(r.prerejected == r.unclosed + r.empty + r.duplicate, "pre-rejections add up");
+  check(r.strategy == Strategy::dependency || r.prerejected == 0, "ddmin pre-rejects nothing");
   check(!r.trials.empty() && r.trials.front().phase == Phase::baseline, "first trial is the baseline");
   for (std::size_t i = 0; i < r.trials.size(); ++i) {
     const auto& t = r.trials[i];
@@ -131,6 +134,72 @@ Trace generate(std::uint64_t seed, std::string& target, std::size_t& expected) {
   return t;
 }
 
+// Reference runner that also checks what the dependency strategy sends: every candidate passes the
+// pre-check, and the reference harness never finds it INVALID or INCONCLUSIVE.
+struct Checked {
+  explicit Checked(const Trace& t) : input(&t) {}
+  const Trace* input;
+  std::size_t calls = 0, unclosed = 0, invalid = 0, inconclusive = 0;
+  Runner runner() {
+    return [this](const Trace& t, const std::string& target) {
+      ++calls;
+      unclosed += !dependency_closed(*input, t);
+      auto result = replay(t, target);
+      invalid += result.verdict == Verdict::invalid;
+      inconclusive += result.verdict == Verdict::inconclusive;
+      return result;
+    };
+  }
+};
+// On a valid input, the removal rules are exact for the reference harness: a subsequence is closed
+// exactly when its replay is neither INVALID nor INCONCLUSIVE. Checked on every single-event deletion
+// and on pseudo-random subsequences; returns how many closed subsequences were seen.
+std::size_t check_rules(const Trace& input, std::uint64_t seed) {
+  std::size_t closed_seen = 0;
+  auto agree = [&](const Trace& c) {
+    const auto v = replay(c).verdict;
+    const bool closed = dependency_closed(input, c);
+    check(closed == (v != Verdict::invalid && v != Verdict::inconclusive), "removal rules match the reference harness");
+    closed_seen += closed;
+  };
+  for (std::size_t i = 0; i < input.events.size(); ++i) {
+    auto c = input; c.events.erase(c.events.begin() + static_cast<std::ptrdiff_t>(i));
+    agree(c);
+  }
+  Rng rng{seed};
+  for (std::size_t k = 0; k < 40; ++k) {
+    auto c = input;
+    const auto drop = 2 + k % 8;  // drop roughly one event in DROP
+    std::erase_if(c.events, [&](const Event&) { return rng.below(drop) == 0; });
+    agree(c);
+  }
+  return closed_seen;
+}
+const std::vector<Strategy> strategies{Strategy::ddmin, Strategy::dependency};
+// Shared checks for one strategy on one valid failing trace; returns the reduction.
+Reduction reduce_checked(const Trace& input, const std::string& target, Strategy strategy) {
+  Checked checked(input);
+  const auto r = reduce(input, target, checked.runner(), 3, strategy);
+  check(r.strategy == strategy, "strategy recorded");
+  check(checked.calls == r.trials.size(), "ledger holds executed trials only");
+  if (strategy == Strategy::dependency)
+    check(!checked.unclosed && !checked.invalid && !checked.inconclusive, "dependency candidates pass the pre-check and replay");
+  const auto planted = replay(input, target).witness;
+  check(accepts(replay(r.trace, target), target), "reduced trace reproduces");
+  check(replay(r.trace, target).witness == planted, "same witness");
+  for (auto id : planted) {
+    const auto kept = ids(r.trace);
+    check(std::find(kept.begin(), kept.end(), id) != kept.end(), "planted events kept");
+  }
+  check(subsequence(r.trace, input), "reduced trace is a subsequence");
+  check(one_minimal(r.trace, target), "1-minimal under single-event deletion");
+  check(r.validation_successes == r.validation_trials, "fresh validation");
+  check_rows(r);
+  const auto again = reduce(input, target, reference_runner, 3, strategy);
+  check(ledger(r) == ledger(again) && r.prerejected == again.prerejected, "deterministic trial sequence");
+  return r;
+}
+
 int main() {
   const auto input = long_fixture();
   check(input.events.size() >= 100 && input.events.size() <= 300, "long fixture size");
@@ -156,6 +225,41 @@ int main() {
   });
   check(replay(careless).verdict == Verdict::different_failure, "dropping the witness surfaces scheduler-assert");
   check(ledger(r) == ledger(reduce(input)), "deterministic trial sequence");
+
+  // The pre-check only rules out invalid candidates; a different failure still needs the runner.
+  check(dependency_closed(input, careless), "dropping the whole witness allocation is closed");
+  check(dependency_closed(input, r.trace), "ddmin result is closed");
+
+  // The interleaved fixture: shared readers and reuse chains run through the witness window.
+  const auto mixed = interleaved_fixture();
+  check(mixed.events.size() >= 100 && mixed.events.size() <= 300, "interleaved fixture size");
+  check(ids(mixed) == ids(interleaved_fixture()), "interleaved fixture is deterministic");
+  const auto mixed_base = replay(mixed);
+  check(mixed_base.verdict == Verdict::same_failure && mixed_base.witness.size() == 5, "interleaved planted witness");
+  check(replay(mixed, "scheduler-assert").verdict == Verdict::different_failure, "interleaved assertion comes later");
+  auto mixed_careless = mixed;
+  std::erase_if(mixed_careless.events, [&](const Event& e) {
+    return std::find(mixed_base.witness.begin(), mixed_base.witness.end(), e.id) != mixed_base.witness.end();
+  });
+  check(replay(mixed_careless).verdict == Verdict::different_failure, "interleaved: dropping the witness surfaces scheduler-assert");
+  std::size_t straddling = 0;  // shared reads scheduled before the witness retirement and consumed after its reuse
+  for (const auto& e : mixed.events)
+    if (e.kind == Kind::consume && e.id > mixed_base.witness[3] && e.allocation != 5)
+      for (const auto& s : mixed.events)
+        straddling += s.kind == Kind::schedule && s.operation == e.operation && s.id < mixed_base.witness[2];
+  check(straddling > 0, "shared reads straddle the witness");
+
+  // Both strategies on every fixture; sizes and trial counts are measured and printed, not assumed.
+  const std::vector<std::pair<const char*, Trace>> fixtures{{"stale", fixture(false)}, {"long", input}, {"interleaved", mixed}};
+  for (const auto& [label, trace] : fixtures) {
+    (void)check_rules(trace, 7);
+    for (auto strategy : strategies) {
+      const auto f = reduce_checked(trace, "stale-generation", strategy);
+      std::cout << "fixture " << label << " strategy=" << name(strategy) << ": events " << f.input_events << "->"
+                << f.trace.events.size() << ", executed trials " << f.trials.size() << ", pre-rejected " << f.prerejected
+                << " (unclosed " << f.unclosed << ", empty " << f.empty << ", duplicate " << f.duplicate << ")\n";
+    }
+  }
 
   const auto other = reduce(input, "scheduler-assert");
   check(other.trials.size() == 1 && other.trials[0].result.verdict == Verdict::different_failure, "baseline different failure");
@@ -184,16 +288,19 @@ int main() {
       default: throw std::runtime_error("runner crashed");
     }
   };
-  const auto hostile = reduce(input, "stale-generation", adversary);
-  check(calls == hostile.trials.size(), "every runner call is recorded");
-  for (const auto& t : hostile.trials)
-    check(t.phase != Phase::search || !t.accepted, "no adversarial candidate accepted");
-  check(ids(hostile.trace) == ids(input) && hostile.validation_successes == 3, "input kept and validated");
-  bool crash = false;
-  for (const auto& t : hostile.trials)
-    crash |= t.result.verdict == Verdict::inconclusive && t.result.detail == "runner error: runner crashed";
-  check(crash, "runner exception recorded as inconclusive");
-  check_rows(hostile);
+  for (auto strategy : strategies) {
+    calls = 0;
+    const auto hostile = reduce(input, "stale-generation", adversary, 3, strategy);
+    check(calls == hostile.trials.size(), "every runner call is recorded");
+    for (const auto& t : hostile.trials)
+      check(t.phase != Phase::search || !t.accepted, "no adversarial candidate accepted");
+    check(ids(hostile.trace) == ids(input) && hostile.validation_successes == 3, "input kept and validated");
+    bool crash = false;
+    for (const auto& t : hostile.trials)
+      crash |= t.result.verdict == Verdict::inconclusive && t.result.detail == "runner error: runner crashed";
+    check(crash, "runner exception recorded as inconclusive");
+    check_rows(hostile);
+  }
 
   // Validation is a separate phase: a runner that stops reproducing is reported, not hidden.
   calls = 0;
@@ -202,6 +309,14 @@ int main() {
   };
   const auto faded = reduce(input, "stale-generation", fading);
   check(faded.trials.size() == r.trials.size() && faded.validation_successes == 0, "failed validation reported");
+  const auto d = reduce(input, "stale-generation", reference_runner, 3, Strategy::dependency);
+  calls = 0;
+  const auto dep_fading = [&](const Trace& t, const std::string& target) -> Result {
+    return ++calls + 3 > d.trials.size() ? Result{Verdict::no_match, {}, "gone", {}} : replay(t, target);
+  };
+  const auto dep_faded = reduce(input, "stale-generation", dep_fading, 3, Strategy::dependency);
+  check(dep_faded.trials.size() == d.trials.size() && dep_faded.validation_successes == 0, "dependency: failed validation reported");
+  check(ledger(dep_faded).rfind("IFL 1 stale-generation ", 0) == 0, "dependency ledger keeps the IFL 1 header");
 
   // Ledger: header, one row per trial, phases and kept IDs.
   std::istringstream text(ledger(r));
@@ -228,27 +343,41 @@ int main() {
   check(rows == r.trials.size(), "one ledger row per trial");
   check(ledger(benign) == "IFL 1 stale-generation 6\n1 baseline NO_MATCH 0 0 6 1 2 3 4 5 6\n", "baseline-only ledger");
 
-  // Deterministic property loop over generated traces. Plain ddmin may keep unrelated events
-  // (for example a schedule/consume pair it cannot delete one at a time); count those cases.
-  std::size_t planted_only = 0, sized = 0;
+  // Deterministic property loop over generated traces, for both strategies. Plain ddmin may keep
+  // unrelated events (for example a schedule/consume pair it cannot delete one at a time). Neither
+  // strategy is guaranteed to give a smaller result than the other, so results are compared, not assumed.
+  struct Totals { std::size_t planted_only = 0, events = 0, trials = 0, prerejected = 0; };
+  std::vector<Totals> totals(strategies.size());
+  std::size_t sized = 0, smaller = 0, equal = 0, larger = 0, cases = 0, closed_subsequences = 0;
   for (std::uint64_t seed = 1; seed <= 150; ++seed) {
     std::string target;
     std::size_t expected{};
     const auto t = generate(seed, target, expected);
     check(accepts(replay(t, target), target), "generated trace has the planted failure");
-    const auto a = reduce(t, target);
-    check(accepts(replay(a.trace, target), target), "property: reduced trace reproduces");
-    check(subsequence(a.trace, t), "property: subsequence");
-    check(one_minimal(a.trace, target), "property: 1-minimal");
-    const auto planted = replay(t, target).witness;
-    const auto kept = ids(a.trace);
-    for (auto id : planted) check(std::find(kept.begin(), kept.end(), id) != kept.end(), "property: planted events kept");
-    check(replay(a.trace, target).witness == planted, "property: same witness");
-    if (expected) { ++sized; planted_only += a.trace.events.size() == expected; }
-    check(a.validation_successes == a.validation_trials, "property: validation");
-    check_rows(a);
-    check(ledger(a) == ledger(reduce(t, target)), "property: identical trial sequence");
+    closed_subsequences += check_rules(t, seed);
+    std::vector<std::size_t> sizes;
+    for (std::size_t k = 0; k < strategies.size(); ++k) {
+      const auto a = reduce_checked(t, target, strategies[k]);
+      sizes.push_back(a.trace.events.size());
+      if (expected) totals[k].planted_only += a.trace.events.size() == expected;
+      totals[k].events += a.trace.events.size();
+      totals[k].trials += a.trials.size();
+      totals[k].prerejected += a.prerejected;
+    }
+    sized += expected != 0;
+    ++cases;
+    smaller += sizes[1] < sizes[0];
+    equal += sizes[1] == sizes[0];
+    larger += sizes[1] > sizes[0];
   }
-  std::cout << "property loop: " << planted_only << '/' << sized << " fixed-size plants reduced to the plant alone\n";
+  for (std::size_t k = 0; k < strategies.size(); ++k)
+    std::cout << "property loop strategy=" << name(strategies[k]) << ": " << totals[k].planted_only << '/' << sized
+              << " fixed-size plants reduced to the plant alone; " << totals[k].events << " events kept, "
+              << totals[k].trials << " executed trials, " << totals[k].prerejected << " pre-rejected over " << cases
+              << " traces\n";
+  std::cout << "removal rules agreed with the reference harness on all checked subsequences (" << closed_subsequences
+            << " of them closed)\n";
+  std::cout << "property loop comparison: dependency result smaller in " << smaller << ", equal in " << equal
+            << ", larger in " << larger << " of " << cases << " traces\n";
   std::cout << "reduction checks passed\n";
 }
