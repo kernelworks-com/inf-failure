@@ -100,6 +100,9 @@ trace, a manifest, instructions, and `SHA256SUMS`; any edit makes `verify` repor
 ./build/inf-failure --version
 ```
 
+`inf-failure reduce-external` reduces a plain line file with a runner command you
+supply (Linux and macOS; see the [reference](docs/REFERENCE.md#external-runner-reduction)).
+
 The fixture command accepts `stale`, `benign`, `long`, or `interleaved`. No command overwrites an
 existing file or directory. Each replay starts from fresh reference state. If a
 trace does not first replay `SAME_FAILURE`, `reduce` and `bundle` write nothing and
