@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(inf_failure VERSION 0.1.0 LANGUAGES CXX)
 include(CTest)
 option(INF_FAILURE_SANITIZERS "Enable address and undefined behavior sanitizers" OFF)
-add_library(inf_failure src/replay.cpp src/reduce.cpp src/bundle.cpp src/sha256.cpp)
+add_library(inf_failure src/replay.cpp src/reduce.cpp src/bundle.cpp src/sha256.cpp src/external.cpp)
 target_include_directories(inf_failure PUBLIC include)
 target_compile_features(inf_failure PUBLIC cxx_std_20)
 target_compile_definitions(inf_failure PRIVATE INF_FAILURE_VERSION="${PROJECT_VERSION}")
@@ -20,7 +20,7 @@ add_executable(inf-failure src/main.cpp)
 target_link_libraries(inf-failure PRIVATE inf_failure)
 target_compile_options(inf-failure PRIVATE ${INF_FAILURE_WARNINGS})
 if(BUILD_TESTING)
-  foreach(name replay_test reduce_test bundle_test)
+  foreach(name replay_test reduce_test bundle_test external_test)
     add_executable(${name} tests/${name}.cpp)
     target_link_libraries(${name} PRIVATE inf_failure)
     target_compile_options(${name} PRIVATE ${INF_FAILURE_WARNINGS})
@@ -28,6 +28,7 @@ if(BUILD_TESTING)
   add_test(NAME reference-replay COMMAND replay_test)
   add_test(NAME reduction COMMAND reduce_test)
   add_test(NAME bundle COMMAND bundle_test ${CMAKE_CURRENT_BINARY_DIR}/bundle-test-work)
+  add_test(NAME external-runner COMMAND external_test)
   add_test(NAME fresh-cli-replay COMMAND ${CMAKE_COMMAND}
     -DCLI=$<TARGET_FILE:inf-failure> -DCASE_PATH=${CMAKE_CURRENT_BINARY_DIR}/roundtrip.iff
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.cmake)
@@ -35,6 +36,10 @@ if(BUILD_TESTING)
     -DCLI=$<TARGET_FILE:inf-failure> -DWORK=${CMAKE_CURRENT_BINARY_DIR}/workflow-test-work
     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DVERSION=${PROJECT_VERSION}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/workflow_test.cmake)
+  add_test(NAME fresh-cli-reduce-external COMMAND ${CMAKE_COMMAND}
+    -DCLI=$<TARGET_FILE:inf-failure> -DWORK=${CMAKE_CURRENT_BINARY_DIR}/external-test-work
+    -DRUNNER=${CMAKE_CURRENT_SOURCE_DIR}/tests/external_runner.sh
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/external_cli_test.cmake)
 endif()
 include(GNUInstallDirs)
 install(TARGETS inf-failure RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

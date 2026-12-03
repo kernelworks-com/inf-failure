@@ -1,8 +1,11 @@
 #include "inf_failure/bundle.hpp"
+#include "inf_failure/external.hpp"
 #include "inf_failure/reduce.hpp"
 #include "inf_failure/replay.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -11,6 +14,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -58,24 +63,17 @@ bool split(const std::vector<std::string>& args, const std::vector<std::string>&
   return true;
 }
 
-int reduce_command(const std::vector<std::string>& positional, const Options& options) {
-  const std::filesystem::path output = positional[1];
-  const std::string target = positional.size() == 3 ? positional[2] : "stale-generation";
-  std::optional<std::string> ledger;
-  if (auto l = options.find("--ledger"); l != options.end()) ledger = l->second;
-  auto strategy = Strategy::ddmin;
-  if (auto s = options.find("--strategy"); s != options.end()) {
-    if (s->second == "dependency") strategy = Strategy::dependency;
-    else if (s->second != "ddmin") throw std::invalid_argument("strategy must be ddmin or dependency");
-  }
+void check_paths(const std::filesystem::path& output, const std::optional<std::string>& ledger) {
   refuse_existing(output, "output");
   if (ledger) {
     refuse_existing(*ledger, "ledger");
     if (std::filesystem::absolute(*ledger).lexically_normal() == std::filesystem::absolute(output).lexically_normal())
       throw std::invalid_argument("ledger and output must differ");
   }
-  const auto input = load(positional[0]);
-  const auto r = reduce(input, target, reference_runner, 3, strategy);
+}
+// Writes the ledger if requested. Returns the exit code when the baseline or a validation trial
+// was rejected (and prints that result), or nothing when OUTPUT should be written.
+std::optional<int> finish(const Reduction& r, const std::optional<std::string>& ledger) {
   if (ledger) {
     std::ofstream out(*ledger);
     if (!out) throw std::runtime_error("cannot open ledger");
@@ -98,6 +96,23 @@ int reduce_command(const std::vector<std::string>& positional, const Options& op
                                 std::to_string(r.validation_trials) + "; no output written");
       }
   }
+  return std::nullopt;
+}
+
+int reduce_command(const std::vector<std::string>& positional, const Options& options) {
+  const std::filesystem::path output = positional[1];
+  const std::string target = positional.size() == 3 ? positional[2] : "stale-generation";
+  std::optional<std::string> ledger;
+  if (auto l = options.find("--ledger"); l != options.end()) ledger = l->second;
+  auto strategy = Strategy::ddmin;
+  if (auto s = options.find("--strategy"); s != options.end()) {
+    if (s->second == "dependency") strategy = Strategy::dependency;
+    else if (s->second != "ddmin") throw std::invalid_argument("strategy must be ddmin or dependency");
+  }
+  check_paths(output, ledger);
+  const auto input = load(positional[0]);
+  const auto r = reduce(input, target, reference_runner, 3, strategy);
+  if (auto rejected = finish(r, ledger)) return *rejected;
   std::ofstream out(output);
   if (!out) throw std::runtime_error("cannot open output");
   write_trace(out, r.trace);
@@ -108,6 +123,41 @@ int reduce_command(const std::vector<std::string>& positional, const Options& op
   std::cout << " events=" << r.input_events << "->" << r.trace.events.size() << " trials=" << r.trials.size();
   if (strategy != Strategy::ddmin) std::cout << " prerejected=" << r.prerejected;
   std::cout << " validation=" << r.validation_successes << '/' << r.validation_trials << '\n';
+  return 0;
+}
+
+std::chrono::seconds parse_timeout(const std::string& text) {
+  unsigned long long value = 0;
+  const auto* end = text.data() + text.size();
+  const auto [stop, error] = std::from_chars(text.data(), end, value);
+  if (text.empty() || error != std::errc{} || stop != end || value == 0 || value > 2147483647ULL)
+    throw std::invalid_argument("timeout must be a positive integer number of seconds");
+  return std::chrono::seconds(static_cast<std::chrono::seconds::rep>(value));
+}
+
+int reduce_external_command(const std::vector<std::string>& positional, const Options& options,
+                            std::vector<std::string> command) {
+  const std::filesystem::path output = positional[1];
+  const std::string& target = positional[2];
+  std::optional<std::string> ledger;
+  if (auto l = options.find("--ledger"); l != options.end()) ledger = l->second;
+  ExternalCommand external{std::move(command)};
+  if (auto t = options.find("--timeout"); t != options.end()) external.timeout = parse_timeout(t->second);
+  check_paths(output, ledger);
+  auto lines = read_lines(positional[0]);
+  const auto units = unit_trace(lines);
+  if (units.events.empty()) throw std::invalid_argument("input has no removable lines");
+  const auto r = reduce(units, target, external_runner(lines, std::move(external)), 3, Strategy::ddmin);
+  if (auto rejected = finish(r, ledger)) return *rejected;
+  const auto text = candidate_text(lines, r.trace);
+  std::ofstream out(output, std::ios::binary);
+  if (!out) throw std::runtime_error("cannot open output");
+  out << text;
+  out.close();
+  if (!out) throw std::runtime_error("cannot finish output");
+  std::cout << "SAME_FAILURE signature=" << target << " events=" << r.input_events << "->" << r.trace.events.size()
+            << " trials=" << r.trials.size() << " validation=" << r.validation_successes << '/' << r.validation_trials
+            << " runner=external\n";
   return 0;
 }
 } // namespace
@@ -147,6 +197,13 @@ int main(int argc, char** argv) {
     if (command == "reduce" && split(args, {"--ledger", "--strategy"}, positional, flags) &&
         (positional.size() == 2 || positional.size() == 3))
       return reduce_command(positional, flags);
+    if (command == "reduce-external") {
+      const auto dashes = std::find(args.begin() + 1, args.end(), std::string("--"));
+      if (dashes != args.end() && dashes + 1 != args.end() &&
+          split(std::vector<std::string>(args.begin(), dashes), {"--ledger", "--timeout"}, positional, flags) &&
+          positional.size() == 3)
+        return reduce_external_command(positional, flags, std::vector<std::string>(dashes + 1, args.end()));
+    }
     if (command == "bundle" && split(args, {"--origin"}, positional, flags) &&
         (positional.size() == 2 || positional.size() == 3)) {
       BundleOptions options;
@@ -163,6 +220,7 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: inf-failure fixture stale|benign|long|interleaved FILE\n"
                  "       inf-failure replay FILE [SIGNATURE]\n"
                  "       inf-failure reduce INPUT OUTPUT [SIGNATURE] [--ledger FILE] [--strategy ddmin|dependency]\n"
+                 "       inf-failure reduce-external INPUT OUTPUT SIGNATURE [--ledger FILE] [--timeout SECONDS] -- COMMAND [ARGS...]\n"
                  "       inf-failure bundle TRACE DIR [SIGNATURE] [--origin synthetic|redacted|unredacted]\n"
                  "       inf-failure verify DIR\n"
                  "       inf-failure --version\n";

@@ -23,6 +23,19 @@ change between releases.
   `--strategy dependency` to 5 events in 25 trials (23 candidates pre-rejected).
 - C++ API: `Strategy` and an optional strategy argument to `reduce`, and
   `dependency_closed` to check a candidate against the removal rules.
+- `inf-failure reduce-external INPUT OUTPUT SIGNATURE [--ledger FILE]
+  [--timeout SECONDS] -- COMMAND [ARGS...]`: ordinary ddmin over the lines of a
+  plain text file (blank lines and `#` lines are always kept), with a runner
+  command that is started without a shell as a new process for every trial, gets
+  the candidate file as its last argument and the target in `INF_FAILURE_TARGET`,
+  and reports the verdict as its exit code (0-4; anything else, a signal, a failed
+  start, or the timeout, default 300 seconds, is `INCONCLUSIVE`). Runner output is
+  discarded. Same baseline, validation, ledger, and no-overwrite rules as `reduce`;
+  the summary line ends with `runner=external`. Linux and macOS only. Tested with
+  small shell-script runners only; the runner is responsible for starting each
+  trial from fresh state.
+- C++ API: `inf_failure/external.hpp` (`parse_lines`, `unit_trace`,
+  `candidate_text`, `run_external`, `external_runner`).
 
 ## [0.1.0]
 

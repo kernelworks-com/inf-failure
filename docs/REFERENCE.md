@@ -181,6 +181,86 @@ verdict names. ACCEPTED is `1` only for `SAME_FAILURE` with the target signature
 SIGNATURE_COUNT is `0` when no failure was observed, otherwise `1` followed by the
 observed signature. EVENT_IDS are the candidate's event IDs in file order.
 
+## External runner reduction
+
+```text
+inf-failure reduce-external INPUT OUTPUT SIGNATURE [--ledger FILE] [--timeout SECONDS] -- COMMAND [ARGS...]
+```
+
+reduces a plain text file with a runner command that you supply, instead of the CPU
+reference harness. For example:
+
+```sh
+inf-failure reduce-external steps.txt reduced.txt my-signature --ledger trials.ifl -- ./my-runner.sh --verbose
+```
+
+Input. Each line of INPUT is one removable unit, except blank lines (empty or only
+whitespace) and lines whose first character is `#`, which are always kept and are
+not units. A unit's ID is its 1-based line number in INPUT, counting every line,
+kept ones included. An INPUT without units is `INVALID` (exit code 3) and nothing
+is written. A line includes its terminator, so `\r\n` endings and a missing final
+newline are preserved.
+
+Candidates. A candidate is INPUT with some units removed: the kept lines and the
+remaining units in their original order, each byte for byte as in INPUT. For every
+trial the candidate is written to a new file created with `mkstemp` in `$TMPDIR`
+(or `/tmp`), which is removed when the trial ends. If inf-failure itself is killed
+during a trial, that file can remain.
+
+Runner. Every trial starts `COMMAND [ARGS...] CANDIDATE_FILE` as a new process. No
+shell is involved: each argument is passed exactly as given, and COMMAND is looked
+up in `PATH` unless it contains a `/`. The candidate path is always the last
+argument. The runner inherits the environment, plus `INF_FAILURE_TARGET=SIGNATURE`
+(replacing any inherited value). Its standard input is `/dev/null`, and its standard
+output and error are discarded (sent to `/dev/null`) so that inf-failure's own
+output stays one line; a runner that needs logs must write them to a file itself.
+The runner's exit code is the verdict:
+
+| Runner result | Verdict | Signature recorded |
+|---|---|---|
+| exit 0 | `SAME_FAILURE` | SIGNATURE |
+| exit 1 | `NO_MATCH` | none |
+| exit 2 | `DIFFERENT_FAILURE` | `unreported` |
+| exit 3 | `INVALID` | none |
+| exit 4 | `INCONCLUSIVE` | none |
+| any other exit code, killed by a signal, could not be started, or timed out | `INCONCLUSIVE` | none |
+
+A runner cannot report which other failure it saw; a different failure is recorded
+as `unreported`.
+
+Timeout. `--timeout SECONDS` is a positive integer (default 300, at most
+2147483647). Each runner is started in its own process group. When the time runs
+out, that process group is sent `SIGKILL`, the runner is reaped, and the trial is
+`INCONCLUSIVE`. Processes that the runner moved out of its process group are not
+killed. Because the runner has its own process group, a terminal interrupt
+(Ctrl-C) stops inf-failure but is not delivered to a runner that is still running.
+
+Search. The flow is that of `reduce`, with ordinary ddmin over units only (the
+library `reduce` with `Strategy::ddmin`; `--strategy` is not accepted). The
+unmodified INPUT is the baseline: unless it is `SAME_FAILURE`, its verdict is
+printed, OUTPUT is not written, and the exit code is that verdict's. Then ddmin
+runs, and the selected candidate is run three more times as validation trials.
+OUTPUT, the selected candidate's text, is written only if all three are
+`SAME_FAILURE`. OUTPUT and the ledger are never overwritten: an existing file makes
+the command `INVALID` before any trial. On success it prints one line, for example
+`SAME_FAILURE signature=my-signature events=8->2 trials=31 validation=3/3 runner=external`,
+where `events` counts units. `--ledger` writes the unchanged `IFL 1` format
+(above): INPUT_EVENT_COUNT is the number of units and the IDs are line numbers.
+
+Limits.
+
+- inf-failure runs whatever command it is given, with your permissions.
+- It cannot check that the runner starts every trial from fresh state; that is the
+  runner's contract. A runner that keeps state between trials, or answers the same
+  candidate differently, can make the search keep or drop the wrong lines; the
+  validation trials check only the final result.
+- Only ddmin is available. The dependency strategy needs the IFF event kinds.
+- `bundle` and `verify` cover only CPU reference cases; there is no bundle for an
+  external case.
+- Tested only with small shell-script runners in the test suite. No support for any
+  inference engine is claimed.
+- Linux and macOS only (POSIX process functions); Windows is not supported.
+
 ## Reproducer bundle
 
 `inf-failure bundle TRACE DIR [SIGNATURE] [--origin synthetic|redacted|unredacted]`
