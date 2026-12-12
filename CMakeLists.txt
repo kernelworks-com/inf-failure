@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(inf_failure VERSION 0.1.0 LANGUAGES CXX)
+project(inf_failure VERSION 0.2.0 LANGUAGES CXX)
 include(CTest)
 option(INF_FAILURE_SANITIZERS "Enable address and undefined behavior sanitizers" OFF)
 add_library(inf_failure src/replay.cpp src/reduce.cpp src/bundle.cpp src/sha256.cpp src/external.cpp)

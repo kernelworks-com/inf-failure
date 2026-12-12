@@ -7,6 +7,8 @@ change between releases.
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - `inf-failure reduce ... --strategy ddmin|dependency`. The default, `ddmin`, is
@@ -80,5 +82,6 @@ synthetic traces. No serving engine or GPU is supported or was tested.
 - Release bundles are not signed or notarized. The library and header are not
   installed.
 
-[Unreleased]: https://github.com/kernelworks-com/inf-failure/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kernelworks-com/inf-failure/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kernelworks-com/inf-failure/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kernelworks-com/inf-failure/releases/tag/v0.1.0
