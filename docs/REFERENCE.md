@@ -280,7 +280,7 @@ single space and a whitespace-free value, ending with a newline:
 
 ```text
 IFB 1
-tool-version 0.1.0
+tool-version 0.2.0
 environment cpu-reference-v1
 replay-mode external-replay-cpu-reference-harness
 target-signature stale-generation
